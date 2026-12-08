@@ -1103,19 +1103,22 @@ input[type=range]::-moz-range-thumb {
 }
 .table-cell.flashcard::before {
   content: attr(data-front);
-  transform: rotateY(0deg);
+  transform: rotateX(0deg);
 }
 .table-cell.flashcard::after {
   content: attr(data-back);
-  transform: rotateY(180deg);
+  transform: rotateX(180deg);
 }
 .table-cell.flashcard.flashcard-revealed::before {
-  transform: rotateY(-180deg);
+  transform: rotateX(-180deg);
 }
 .table-cell.flashcard.flashcard-revealed::after {
-  transform: rotateY(0deg);
+  transform: rotateX(0deg);
 }
 @media (prefers-reduced-motion: reduce) {
   .table-cell.flashcard::before,
   .table-cell.flashcard::after { transition: none; }
 }
+
+/* Stop uses the same responsive dimensions as Play. */
+.stop-btn { background: #ef4444; }

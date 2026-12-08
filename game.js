@@ -10,6 +10,7 @@ const gridBoard = document.getElementById("gridBoard");
 const fallArea = document.getElementById("fallArea");
 const fallBubble = document.getElementById("fallBubble");
 const startBtn = document.getElementById("startBtn");
+const stopBtn = document.getElementById("stopBtn");
 const speedSlider = document.getElementById("speedSlider");
 const modeGridBtn = document.getElementById("modeGrid");
 const volumeSlider = document.getElementById("volumeSlider");
@@ -41,7 +42,12 @@ function showControls() {
   controlsPanel.style.display = "flex";
 }
 
+function syncStopButton() {
+  stopBtn.classList.toggle("hidden", appState !== "running" || gameState === "idle");
+}
+
 function syncControlsVisibility() {
+  syncStopButton();
   if (appState === "welcome") {
     hideControls();
   } else {
@@ -64,6 +70,27 @@ const sounds = {
   gameover: new Audio("sounds/gameover.wav"),
   click: new Audio("sounds/click.wav")
 };
+
+// Pre-decode the original button sound for low-latency playback.
+let clickContext = null;
+let clickBuffer = null;
+const ClickAudioContext = typeof window !== "undefined" &&
+  (window.AudioContext || window.webkitAudioContext);
+
+if (ClickAudioContext && typeof fetch === "function") {
+  try {
+    clickContext = new ClickAudioContext({ latencyHint: "interactive" });
+    fetch("sounds/click.wav")
+      .then(response => {
+        if (!response.ok) throw new Error("Click sound unavailable");
+        return response.arrayBuffer();
+      })
+      .then(bytes => clickContext.decodeAudioData(bytes))
+      .then(buffer => { clickBuffer = buffer; })
+      .catch(() => {}); // Keep the HTML audio fallback available.
+  } catch (_) { clickContext = null; }
+}
+sounds.click.preload = "auto";
 
 // ─── GAME STATE ───────────────────────
 let mode = "table";
@@ -300,6 +327,24 @@ syncSliderFill(speedSlider);
 // ─── AUDIO HELPERS ────────────────────
 function playSound(name) {
   if (masterVolume === 0) return;
+  if (name === "click" && clickContext) {
+    try {
+      if (clickContext.state === "suspended" || clickContext.state === "interrupted") {
+        clickContext.resume().catch(() => {});
+      }
+      if (clickBuffer && clickContext.state === "running") {
+        const source = clickContext.createBufferSource();
+        const gain = clickContext.createGain();
+        source.buffer = clickBuffer;
+        gain.gain.value = masterVolume;
+        source.connect(gain);
+        gain.connect(clickContext.destination);
+        source.onended = () => { source.disconnect(); gain.disconnect(); };
+        source.start(0);
+        return;
+      }
+    } catch (_) { /* Fall back to the original player. */ }
+  }
   const sound = sounds[name];
   if (!sound) return;
   sound.currentTime = 0;
@@ -309,7 +354,8 @@ function playSound(name) {
 
 function unlockAudio() {
   if (audioUnlocked) return;
-  Object.values(sounds).forEach(sound => {
+  Object.entries(sounds).forEach(([name, sound]) => {
+    if (name === "click") return; // Do not interrupt the actual button click.
     sound.play().then(() => { sound.pause(); sound.currentTime = 0; }).catch(() => {});
   });
   audioUnlocked = true;
@@ -346,6 +392,7 @@ function pauseGame() {
 function resumeGame() {
   if (gameState !== "paused") return;
   gameState = "running";
+  syncStopButton();
   startBtn.querySelector("span").textContent = "pause";
   if (bubblePending) {
     spawnBubble();
@@ -363,6 +410,7 @@ emptyHint.classList.add("hidden");
   stopGameplay();
   appState = "running";
   gameState = "running";
+  syncStopButton();
   startBtn.querySelector("span").textContent = "pause";
   endScreen.classList.add("hidden");
   health = 10;
@@ -785,6 +833,7 @@ function endGame(reason = "table") {
 
   gameState = "idle";
   appState = "ready";
+  syncStopButton();
   stopGameplay();
 
   // Ensure player exists
@@ -863,6 +912,22 @@ startBtn.onclick = () => {
   }
 };
 
+
+stopBtn.onclick = () => {
+  if (gameState !== "running" && gameState !== "paused") return;
+  playSound("click");
+  stopGameplay();
+  if (currentPlayer !== "Guest") {
+    updateHighscore();
+    recordRecentPlayer(currentPlayer, score);
+  }
+  resetTableOnly();
+  health = 10;
+  healthEl.textContent = health;
+  currentFallValue = null;
+  bubbleY = 0;
+  prepareMode();
+};
 
 // 🛑 CHANGED: Now just prepares the board, doesn't start
 restartBtn.onclick = () => {
