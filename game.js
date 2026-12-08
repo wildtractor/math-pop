@@ -25,7 +25,6 @@ const closeSettingsBtn = document.getElementById("closeSettingsBtn");
 const setPlayerNameBtn = document.getElementById("setPlayerNameBtn");
 const playerNameDisplay = document.getElementById("playerNameDisplay");
 const removePlayerBtn = document.getElementById("removePlayerBtn");
-const clearCurrentBtn = document.getElementById("clearCurrentBtn");
 const settingsTitle = document.getElementById("settingsTitle");
 const emptyHint = document.getElementById("emptyHint");
 const idleBubblesContainer = document.getElementById("idleBubbles");
@@ -82,10 +81,12 @@ let bubbleY = 0;
 let falling = false;
 let animationId = null;     // Only once
 let currentFallValue = null;// Only once
-let spawnTimeout = null;    // Needed for your fix
+let spawnTimeout = null;
+let bubblePending = false;
 let failedCount = 0;
 let idleBubbleTimer = null;
-let leaderboard = JSON.parse(localStorage.getItem("mathPopLeaderboard")) || {};
+let leaderboard = Object.assign(Object.create(null),
+  JSON.parse(localStorage.getItem("mathPopLeaderboard")) || {});
 let recentPlayers = JSON.parse(localStorage.getItem("mathPopRecentPlayers")) || [];
   // ─── PLAYER STATE ─────────────────────
   let currentPlayer =
@@ -187,9 +188,8 @@ function enterWelcomeState() {
     settingsTitle.textContent = "👋 Welcome";
   }
   // Stop everything
-  falling = false;
-  cancelAnimationFrame(animationId);
-  clearTimeout(spawnTimeout);
+  stopGameplay();
+  gameState = "idle";
 
   // Hide gameplay
   fallArea.classList.add("hidden");
@@ -265,7 +265,7 @@ function setActivePlayer(name) {
 // ─── PLAYER & RECORD LOGIC ──────────────
 
 function renderLeaderboard() {
-    scoreList.innerHTML = "";
+    settingsScoreList.innerHTML = "";
     const sorted = Object.entries(leaderboard)
         .sort((a, b) => b[1] - a[1]) // Sort by score
         .slice(0, 5); // Top 5
@@ -274,7 +274,7 @@ function renderLeaderboard() {
         const li = document.createElement("li");
         li.style.padding = "4px 0";
         li.textContent = `⭐ ${name}: ${best} pts`;
-        scoreList.appendChild(li);
+        settingsScoreList.appendChild(li);
     });
 }
 
@@ -323,11 +323,45 @@ function shuffle(array) {
   }
 }
 
+// Keep an answered bubble distinct from one paused while still falling.
+function stopGameplay() {
+  falling = false;
+  cancelAnimationFrame(animationId);
+  animationId = null;
+  clearTimeout(spawnTimeout);
+  spawnTimeout = null;
+  bubblePending = false;
+}
+
+function pauseGame() {
+  if (gameState !== "running") return;
+  falling = false;
+  gameState = "paused";
+  cancelAnimationFrame(animationId);
+  clearTimeout(spawnTimeout);
+  spawnTimeout = null;
+  startBtn.querySelector("span").textContent = "play_arrow";
+}
+
+function resumeGame() {
+  if (gameState !== "paused") return;
+  gameState = "running";
+  startBtn.querySelector("span").textContent = "pause";
+  if (bubblePending) {
+    spawnBubble();
+  } else {
+    falling = true;
+    cancelAnimationFrame(animationId);
+    animationId = requestAnimationFrame(fallLoop);
+  }
+}
+
 function startGame() {
 stopIdleBubbles();
 emptyHint.classList.add("hidden");
 
-  clearTimeout(spawnTimeout);
+  stopGameplay();
+  appState = "running";
   gameState = "running";
   startBtn.querySelector("span").textContent = "pause";
   endScreen.classList.add("hidden");
@@ -357,21 +391,23 @@ emptyHint.classList.add("hidden");
 }
 
 function spawnBubble() {
-  if (gameState !== "running") return; // Safety check
+  if (gameState !== "running") return;
+  clearTimeout(spawnTimeout);
+  spawnTimeout = null;
+  bubblePending = false;
+  fallBubble.style.transform = "translateX(-50%) scale(1)";
+  // Grid mistakes are retryable on the next target.
+  gridBoard.querySelectorAll(".wrong").forEach(cell => cell.classList.remove("wrong"));
 
   if (mode === "table") {
-    // 1. Find all tiles that are NOT solved (.correct) AND NOT failed (.wrong)
     const activeTiles = Array.from(document.querySelectorAll(".table-cell"))
       .filter(tile => !tile.classList.contains("correct") && !tile.classList.contains("wrong"));
 
-    // 2. Map those tiles back to their multipliers
     const availableMultipliers = activeTiles.map(tile => parseInt(tile.dataset.i));
 
-    // 3. Update the queue and shuffle it
     tableQueue = availableMultipliers;
     shuffle(tableQueue);
 
-    // 4. End condition: No more clickable tiles left
     if (tableQueue.length === 0) {
       falling = false;
       cancelAnimationFrame(animationId);
@@ -379,39 +415,38 @@ function spawnBubble() {
       return;
     }
 
-    // 5. Pick the first available multiplier
     multiplier = tableQueue[0];
     currentFallValue = table * multiplier;
     questionEl.textContent = `Target: ${currentFallValue}`;
   }
-else {
-  let r, c;
-  let attempts = 0;
+  else {
+    // 1. Find all physical grid cells that ARE NOT solved yet
+    // This ensures that 2x6 and 3x4 are treated as different tasks
+    const emptyCells = Array.from(document.querySelectorAll('.grid-cell:not(.correct)'));
 
-  do {
-    r = Math.floor(Math.random() * 12) + 1;
-    c = Math.floor(Math.random() * 12) + 1;
+    // 2. Check if the grid is physically full
+    if (emptyCells.length === 0) {
+      falling = false;
+      cancelAnimationFrame(animationId);
+      endGame("grid-complete");
+      return;
+    }
+
+    // 3. Pick a random cell from the ones that are actually empty
+    const targetCell = emptyCells[Math.floor(Math.random() * emptyCells.length)];
+
+    // 4. Extract the coordinates and the product value from the selected cell
+    const r = parseInt(targetCell.dataset.row);
+    const c = parseInt(targetCell.dataset.col);
     currentFallValue = r * c;
-    attempts++;
-  } while (
-    pressedTiles.has(currentFallValue) &&
-    attempts < 200
-  );
 
-  if (attempts >= 200) {
-    endGame("🎉 Grid complete!");
-    return;
   }
 
-  updateGridIndicators(r, c);
-}
-
-// 🟢 APPLY THE FLASH EFFECT
+  // 🟢 APPLY THE FLASH EFFECT
   fallBubble.textContent = currentFallValue;
 
-  // Reset animation
   fallBubble.classList.remove("target-flash");
-  void fallBubble.offsetWidth; // Trigger reflow to restart animation
+  void fallBubble.offsetWidth;
   fallBubble.classList.add("target-flash");
 
   bubbleY = 0;
@@ -423,27 +458,6 @@ else {
   animationId = requestAnimationFrame(fallLoop);
 }
 
-function updateGridIndicators(row, col) {
-  // Clear all previous indicators
-  document.querySelectorAll('.grid-header').forEach(h => {
-    h.classList.remove('active-indicator');
-    // Restore original number if it was changed to "?"
-    if (h.dataset.orig) h.textContent = h.dataset.orig;
-  });
-
-  // Find the specific row and column headers
-  const rowHeader = document.querySelector(`.grid-header[data-row="${row}"]`);
-  const colHeader = document.querySelector(`.grid-header[data-col="${col}"]`);
-
-  if (rowHeader && colHeader) {
-    rowHeader.classList.add('active-indicator');
-    colHeader.classList.add('active-indicator');
-
-    // 🟢 Change text to "?" to indicate the target line
-    rowHeader.textContent = "?";
-    colHeader.textContent = "?";
-  }
-}
 function fallLoop() {
 if (health <= 0) {
       endGame("out");
@@ -480,9 +494,13 @@ if (settingsTrigger) {
 
 
 function popFallBubble() {
+  if (gameState !== "running" || bubblePending) return;
+  falling = false;
+  cancelAnimationFrame(animationId);
+  bubblePending = true;
   // 🔴 LIFE HAS PRIORITY
   if (health <= 0) {
-    endGame("Out");
+    endGame("out");
     return;
   }
 if (mode === "table" && isTableFinished()) {
@@ -499,8 +517,8 @@ if (mode === "table" && isTableFinished()) {
 
   // Wait 300ms, then reset and spawn the next one
   spawnTimeout = setTimeout(() => {
-    fallBubble.style.transform = "translateX(-50%) scale(1)";
-    spawnBubble(); // <--- You were missing this!
+    spawnTimeout = null;
+    spawnBubble();
   }, 300);
 }
 removePlayerBtn.onclick = () => {
@@ -538,6 +556,7 @@ removePlayerBtn.onclick = () => {
   // Update UI only
   settingsPlayerName.value = "";
   syncPlayerUI();
+  updateScoreUI();
   updateRemovePlayerButton();
 
   // 🔒 STAY on settings / welcome
@@ -566,6 +585,8 @@ function buildTableRow() {
   answersEl.innerHTML = "";
   pressedTiles.clear(); // reset for this table
 
+  const flashcardMode = gameState === "idle" && appState === "ready";
+
   for (let i = 1; i <= 12; i++) {
     const cellValue = table * i;
 
@@ -575,8 +596,33 @@ function buildTableRow() {
     cell.dataset.value = cellValue;
     cell.dataset.i = i;
 
+    if (flashcardMode) {
+      cell.classList.add("flashcard");
+      cell.dataset.front = `${table} × ${i} = ?`;
+      cell.dataset.back = String(cellValue);
+      cell.tabIndex = 0;
+      cell.onclick = () => {
+        if (gameState !== "idle" || appState !== "ready") return;
+        if (cell.classList.contains("flashcard-revealed")) return;
+        cell.classList.add("flashcard-revealed");
+        cell.textContent = cell.dataset.back;
+        setTimeout(() => {
+          cell.classList.remove("flashcard-revealed");
+          cell.textContent = cell.dataset.front;
+        }, 1000);
+      };
+      cell.onkeydown = event => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          cell.onclick();
+        }
+      };
+      answersEl.appendChild(cell);
+      continue;
+    }
+
     cell.onclick = () => {
-      if (!falling || gameState !== "running") return;
+      if (!falling || gameState !== "running" || cell.classList.contains("correct") || cell.classList.contains("wrong")) return;
 
       if (Number(cell.dataset.value) === currentFallValue) {
        pressedTiles.add(i);
@@ -607,48 +653,61 @@ function buildGrid() {
   for (let row = 0; row <= 12; row++) {
     for (let col = 0; col <= 12; col++) {
       const cell = document.createElement("div");
+
       if (row === 0 && col === 0) {
         cell.className = "grid-header corner";
         cell.textContent = "×";
       } else if (row === 0 || col === 0) {
         cell.className = "grid-header";
         cell.textContent = row === 0 ? col : row;
+        // Keep row and column labels visible for the player.
+        if (row === 0) cell.dataset.col = col;
+        if (col === 0) cell.dataset.row = row;
       } else {
         cell.className = "grid-cell";
         cell.dataset.value = row * col;
+        cell.dataset.row = row;
+        cell.dataset.col = col;
+
         cell.onclick = () => {
-          if (!falling) return;
+          // Prevent clicking if game isn't running or cell is already filled
+          if (!falling || gameState !== "running" || cell.classList.contains("correct") || cell.classList.contains("wrong")) return;
 
           const value = parseInt(cell.dataset.value);
 
           if (value === currentFallValue) {
             cell.classList.add("correct");
+            // Remove 'wrong' if it was somehow marked before
+            cell.classList.remove("wrong");
 
-            pressedTiles.add(currentFallValue); // ✅ MARK TARGET DONE
+            // Add to pressedTiles for legacy tracking if needed
+            pressedTiles.add(currentFallValue);
 
             if (currentPlayer !== "Guest") {
                 score += 10;
             }
             updateScoreUI();
-
             popFallBubble();
           } else {
+            // This will mark the cell as 'wrong' and reduce health/score
             handleWrong(cell);
+            // The next bubble clears the error so this cell can be retried.
           }
         };
-
       }
       gridBoard.appendChild(cell);
     }
   }
-}updateScoreUI();
+  updateScoreUI();
+}
 
 function handleWrong(element) {
+  if (!falling || gameState !== "running") return;
   element.classList.add("wrong");
   playSound("wrong");
   screenShake();
 
-  score = Math.max(0, score - 5);
+  score = Math.max(0, score - 2);
   updateScoreUI();
 
   health--;
@@ -657,7 +716,7 @@ function handleWrong(element) {
   failedCount++; // ✅ track mistakes
 
   if (health <= 0) {
-    endGame("Out");
+    endGame("out");
     return;
   }
 
@@ -668,6 +727,10 @@ function handleWrong(element) {
 
 // ─── UI CONTROLS ──────────────────────
 function prepareMode() {
+  stopGameplay();
+  gameState = "idle";
+  appState = "ready";
+  fallArea.classList.add("hidden");
   // Stop background animations
   stopIdleBubbles();
   idleBubblesContainer.classList.add("hidden");
@@ -711,21 +774,7 @@ function screenShake() {
 
 function showNextTablePrompt() {
 console.log("🚨 showNextTablePrompt CALLED");
- /* falling = false;
-  cancelAnimationFrame(animationId);
-  gameState = "idle";
-  startBtn.querySelector("span").textContent = "play_arrow"; // Ensure this matches your icon code
 
-  // Custom Message based on performance
-  if (failedCount > 0 || pressedTiles.size === 12 && solvedCount < 12) {
-      endMessage.textContent = `⚠️ Finished with mistakes!\nGet all green to unlock Table ${table + 1}`;
-      nextTableBtn.style.display = "none"; // ⛔ BLOCK NEXT LEVEL
-  } else {
-      endMessage.textContent = `🎉 Table ${table} complete!\nWhat next?`;
-      // Show Next button only if valid table
-      nextTableBtn.style.display = (table >= 15) ? "none" : "block";
-  }
-*/
   replayBtn.style.display = "block";
   quitBtn.style.display = "block";
   endScreen.classList.remove("hidden");
@@ -733,11 +782,10 @@ console.log("🚨 showNextTablePrompt CALLED");
 
 // ─── UPDATED ENDGAME FUNCTION ──────────
 function endGame(reason = "table") {
-  console.log("🟥 endGame CALLED", reason);
 
   gameState = "idle";
-  falling = false;
-  cancelAnimationFrame(animationId);
+  appState = "ready";
+  stopGameplay();
 
   // Ensure player exists
   if (!leaderboard[currentPlayer]) {
@@ -760,38 +808,36 @@ function endGame(reason = "table") {
     mode === "table" &&
     document.querySelectorAll(".table-cell.wrong").length > 0;
 
-  let titleText = "";
+let titleText = "";
   let allowNext = false;
 
-if (reason === "out" || health <= 0) {
-  titleText = "💔 Out of lives!";
-  allowNext = false;
-
-} else if (hasMistakes) {
-  titleText =
-    "⚠️ Finished with mistakes!\nGet all green to unlock Table " +
-    (table + 1);
-  allowNext = false;
-
-} else {
-  titleText = `🎉 Table ${table} complete!`;
-  allowNext = true;
-}
-
+  if (reason === "out" || health <= 0) {
+    titleText = "💔 Out of lives!";
+    allowNext = false;
+  } else if (mode === "grid" || reason === "grid-complete") {
+    titleText = "🎉 Grid Complete!";
+    allowNext = false; // 🚫 No "Next" button for grid mode
+  } else if (hasMistakes) {
+    titleText = "⚠️ Finished with mistakes!\nGet all green to unlock Table " + (table + 1);
+    allowNext = false;
+  } else {
+    titleText = `🎉 Table ${table} complete!`;
+    allowNext = true;
+  }
 
   endMessage.textContent =
     `${titleText}\n\n` +
     `👤 Player: ${currentPlayer}\n` +
     `⭐ Score: ${score}\n` +
-    `🏆 Best: ${leaderboard[currentPlayer]}`;
+    `🏆 Best: ${leaderboard[currentPlayer] || 0}`;
 
   // BUTTON VISIBILITY
   replayBtn.style.display = "block";
   restartBtn.style.display = "block";
   quitBtn.style.display = "block";
 
-  nextTableBtn.style.display =
-    allowNext && table < 15 ? "block" : "none";
+  // Only show Next button if it's Table mode, no mistakes, and not at max table
+  nextTableBtn.style.display = (allowNext && mode === "table" && table < 12) ? "block" : "none";
 
   endScreen.classList.remove("hidden");
 }
@@ -811,14 +857,9 @@ startBtn.onclick = () => {
   if (gameState === "idle") {
     startGame();
   } else if (gameState === "running") {
-    falling = false;
-    gameState = "paused";
-    startBtn.querySelector("span").textContent = "play_arrow";
+    pauseGame();
   } else {
-    falling = true;
-    gameState = "running";
-    startBtn.querySelector("span").textContent = "pause";
-    animationId = requestAnimationFrame(fallLoop);
+    resumeGame();
   }
 };
 
@@ -870,8 +911,8 @@ nextTableBtn.onclick = () => {
   playSound("click");
   endScreen.classList.add("hidden");
 
-  // Ensure this 15 matches your max buttons
-  if (table < 15) table++;
+  // Match the twelve available table buttons.
+  if (table < 12) table++;
     resetTableOnly();
 
   tableQueue = Array.from({ length: 12 }, (_, i) => i + 1);
@@ -885,8 +926,7 @@ quitBtn.onclick = () => {
   playSound("click");
   endScreen.classList.add("hidden");
   resetSession();
-  gameState = "idle";
-  startBtn.querySelector("span").textContent = "play_arrow";
+  enterLockedReadyState();
 };
 
 // ... (Keep your modeGridBtn and table-btn code below, it is already correct)
@@ -947,7 +987,7 @@ speedSlider.oninput = () => {
 function updateActiveTableButton() {
   document.querySelectorAll(".table-btn").forEach(btn => {
     const value = Number(btn.textContent.trim());
-    btn.classList.toggle("active", value === selectedTable);
+    btn.classList.toggle("active", mode === "table" && value === table);
   });
 
   // Grid button
@@ -956,7 +996,8 @@ function updateActiveTableButton() {
 
 
 function openSettings() {
-nameJustSaved = false;
+  pauseGame();
+  nameJustSaved = false;
   settingsScreen.classList.remove("hidden");
 
   // 🧠 Title depends on state
@@ -979,18 +1020,17 @@ nameJustSaved = false;
   } else {
     recentPlayers.forEach((p, i) => {
       const li = document.createElement("li");
-      li.innerHTML = `
-        <div class="player-row">
-          <div class="player-name">
-            🏆 ${i + 1}. ${p.name}
-          </div>
-          <div class="player-score">
-            ⭐ ${p.score}
-          </div>
-        </div>
-      `;
-
-
+      const row = document.createElement("div");
+      row.className = "player-row";
+      const name = document.createElement("div");
+      name.className = "player-name";
+      name.textContent = `🏆 ${i + 1}. ${p.name}`;
+      const points = document.createElement("div");
+      points.className = "player-score";
+      points.textContent = `⭐ ${p.score}`;
+      row.appendChild(name);
+      row.appendChild(points);
+      li.appendChild(row);
 
       // ✅ TAP = SELECT ONLY (no apply)
   li.onclick = () => {
@@ -1033,43 +1073,11 @@ nameJustSaved = false;
   updateRemovePlayerButton();
 }
 
-const bubbleTimeBtn = document.getElementById("closeSettingsBtn");
-
-if (bubbleTimeBtn) {
-  bubbleTimeBtn.onclick = () => {
-    playSound("pop");
-
-    // Reset to bubble / home state
-    appState = "welcome";
-    gameState = "idle";
-
-    // Clear active table/grid buttons
-    document
-      .querySelectorAll(".table-btn, .mode-btn")
-      .forEach(b => b.classList.remove("active"));
-
-    enterWelcomeState();
-  };
-}
-
-
-
-settingsPlayerName.onchange = () => {
-  const name = settingsPlayerName.value.trim();
-  if (!name) return;
-
-setCurrentPlayer(name);
-
-  if (!leaderboard[name]) {
-    leaderboard[name] = 0;
-    localStorage.setItem("mathPopLeaderboard", JSON.stringify(leaderboard));
-  }
+// Editing the input does not switch players until Set Name is pressed.
+settingsPlayerName.oninput = () => {
+  nameJustSaved = false;
+  setPlayerNameBtn.classList.remove("success");
 };
-
-/*settingsBtn.onclick = () => {
-  playSound("click");
-  openSettings();
-};*/
 
 closeSettingsBtn.onclick = () => {
   playSound("click");
@@ -1170,7 +1178,7 @@ function renderTop5Leaderboard() {
 
   top5.forEach(([name, score], index) => {
     const li = document.createElement("li");
-    li.innerHTML = `🏆 ${index + 1}. <strong>${name}</strong> — ⭐ ${score}`;
+    li.textContent = `🏆 ${index + 1}. ${name} — ⭐ ${score}`;
     settingsScoreList.appendChild(li);
   });
 }
@@ -1241,6 +1249,11 @@ function exitWelcomeIfNeeded() {
 
 
 function enterLockedReadyState() {
+  stopGameplay();
+  endScreen.classList.add("hidden");
+  selectedTable = null;
+  document.querySelectorAll(".table-btn, .mode-btn")
+    .forEach(button => button.classList.remove("active"));
   appState = "ready"; // 🔓 allows table/grid
   gameState = "idle";
 
